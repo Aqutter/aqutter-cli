@@ -1899,19 +1899,173 @@ var init_template = __esm({
   }
 });
 
+// src/web.ts
+import { existsSync as existsSync7, readFileSync as readFileSync8 } from "node:fs";
+import { join as join8 } from "node:path";
+var parseEnvFile, detectPackageManager, EXEC_PREFIX, execPrefixOf, execPrefix, installCommandOf, addArgs, withExec, envFromFile, shellInvocation, fill, nuxtAdapter, viteAdapter, nextAdapter, commandDev, commandGenerate, createWebAdapter;
+var init_web = __esm({
+  "src/web.ts"() {
+    "use strict";
+    init_config();
+    init_shared();
+    parseEnvFile = (path) => {
+      const result = {};
+      for (const rawLine of readFileSync8(path, "utf8").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line === "" || line.startsWith("#")) {
+          continue;
+        }
+        const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+        if (!match) {
+          continue;
+        }
+        let value = match[2];
+        const quote = value[0];
+        if ((quote === '"' || quote === "'") && value.endsWith(quote) && value.length >= 2) {
+          value = value.slice(1, -1);
+        } else {
+          value = value.replace(/\s+#.*$/, "");
+        }
+        result[match[1]] = value;
+      }
+      return result;
+    };
+    detectPackageManager = (root) => {
+      if (existsSync7(join8(root, "pnpm-lock.yaml"))) {
+        return "pnpm";
+      }
+      if (existsSync7(join8(root, "yarn.lock"))) {
+        return "yarn";
+      }
+      if (existsSync7(join8(root, "bun.lock")) || existsSync7(join8(root, "bun.lockb"))) {
+        return "bun";
+      }
+      return "npm";
+    };
+    EXEC_PREFIX = {
+      pnpm: { command: "pnpm", args: ["exec"] },
+      yarn: { command: "yarn", args: [] },
+      bun: { command: "bunx", args: [] },
+      npm: { command: "npx", args: ["--no-install"] }
+    };
+    execPrefixOf = (manager) => EXEC_PREFIX[manager];
+    execPrefix = (project) => execPrefixOf(detectPackageManager(project.root));
+    installCommandOf = (manager) => `${manager} install`;
+    addArgs = (manager, source) => manager === "npm" ? ["install", source] : ["add", source];
+    withExec = (project, bin, args, env) => {
+      const prefix = execPrefix(project);
+      return { command: prefix.command, args: [...prefix.args, bin, ...args], env };
+    };
+    envFromFile = (project, envFile) => parseEnvFile(join8(project.root, envFile));
+    shellInvocation = (command) => {
+      return IS_WIN ? { command: "cmd", args: ["/c", command] } : { command: "sh", args: ["-c", command] };
+    };
+    fill = (template, values) => {
+      return template.replace(/\{(envFile|port|host)\}/g, (_, key) => values[key] ?? "");
+    };
+    nuxtAdapter = (project, web) => ({
+      outputDir: web.outputDir ?? ".output/public",
+      cleanDirs: web.cleanDirs ?? [".nuxt", ".output"],
+      // nuxi 需以等號綁值（`--dotenv=<file>`），否則值會被當成 rootDir 位置參數；
+      // `--host` 的值是選填的、會吃掉緊接其後的參數，故必須放在最後。
+      dev: ({ envFile, port, devHost }) => withExec(project, "nuxt", ["dev", `--dotenv=${envFile}`, `--port=${port}`, "--host"], {
+        ...devHost ? { DEV_HOST: devHost } : {},
+        // 設定檔讀不到 CLI 參數，故以 env 交棒——CSP 的 connect-src 與 HMR 的 websocket 埠都要跟著動
+        DEV_PORT: String(port)
+      }),
+      generate: ({ envFile }) => [
+        // 清掉 .nuxt 後 `nuxt generate` 不會自行補回 .nuxt/tsconfig.json，需先 prepare
+        { label: "nuxt prepare", ...withExec(project, "nuxt", ["prepare"]) },
+        { label: "nuxt generate", ...withExec(project, "nuxt", ["generate", `--dotenv=${envFile}`]) }
+      ]
+    });
+    viteAdapter = (project, web) => ({
+      outputDir: web.outputDir ?? "dist",
+      cleanDirs: web.cleanDirs ?? ["dist"],
+      dev: ({ envFile, port, devHost }) => withExec(project, "vite", ["--port", String(port), "--strictPort", "--host"], {
+        ...envFromFile(project, envFile),
+        ...devHost ? { DEV_HOST: devHost } : {},
+        DEV_PORT: String(port)
+      }),
+      generate: ({ envFile }) => [
+        { label: "vite build", ...withExec(project, "vite", ["build"], envFromFile(project, envFile)) }
+      ]
+    });
+    nextAdapter = (project, web) => ({
+      outputDir: web.outputDir ?? "out",
+      cleanDirs: web.cleanDirs ?? [".next", "out"],
+      dev: ({ envFile, port, devHost }) => withExec(project, "next", ["dev", "-p", String(port), "-H", "0.0.0.0"], {
+        ...envFromFile(project, envFile),
+        ...devHost ? { DEV_HOST: devHost } : {},
+        DEV_PORT: String(port)
+      }),
+      // 需在 next.config 設 `output: 'export'`，build 才會產出 out/
+      generate: ({ envFile }) => [
+        { label: "next build", ...withExec(project, "next", ["build"], envFromFile(project, envFile)) }
+      ]
+    });
+    commandDev = (project, command) => ({ envFile, port, devHost }) => ({
+      ...shellInvocation(fill(command, { envFile, port: String(port), host: devHost ?? "" })),
+      env: {
+        ...envFromFile(project, envFile),
+        ...devHost ? { DEV_HOST: devHost } : {},
+        DEV_PORT: String(port)
+      }
+    });
+    commandGenerate = (project, prepare, build) => ({ envFile }) => {
+      const env = envFromFile(project, envFile);
+      const values = { envFile, port: "", host: "" };
+      const steps = [];
+      if (prepare) {
+        steps.push({ label: "prepare", ...shellInvocation(fill(prepare, values)), env });
+      }
+      steps.push({ label: "build", ...shellInvocation(fill(build, values)), env });
+      return steps;
+    };
+    createWebAdapter = (project, web = project.config.web) => {
+      validateWebFramework(web, "web");
+      const devCommand = web.devCommand ?? web.custom?.dev;
+      const buildCommand = web.buildCommand ?? web.custom?.generate;
+      const prepareCommand = web.prepareCommand ?? web.custom?.prepare;
+      const base = (() => {
+        switch (web.framework) {
+          case "nuxt":
+            return nuxtAdapter(project, web);
+          case "vite":
+            return viteAdapter(project, web);
+          case "next":
+            return nextAdapter(project, web);
+          case "custom":
+            return { outputDir: web.outputDir, cleanDirs: web.cleanDirs ?? [], dev: commandDev(project, devCommand), generate: commandGenerate(project, prepareCommand, buildCommand) };
+        }
+      })();
+      return {
+        // 沒有框架預設可用時（custom，或明寫指令卻沒寫 framework），產物目錄已由 validateWebFramework 要求必填
+        outputDir: web.outputDir ?? base.outputDir,
+        cleanDirs: web.cleanDirs ?? base.cleanDirs,
+        dev: devCommand ? commandDev(project, devCommand) : base.dev,
+        generate: buildCommand ? commandGenerate(project, prepareCommand, buildCommand) : base.generate
+      };
+    };
+  }
+});
+
 // src/commands/init.ts
 var init_exports = {};
 __export(init_exports, {
   detectFramework: () => detectFramework,
+  hasClientDependency: () => hasClientDependency,
+  installClientPackage: () => installClientPackage,
   runInit: () => runInit,
   toAppName: () => toAppName,
   toCamel: () => toCamel,
   toDisplayName: () => toDisplayName,
   usePathDependency: () => usePathDependency
 });
-import { appendFileSync, existsSync as existsSync7, mkdirSync as mkdirSync5, readFileSync as readFileSync8, writeFileSync as writeFileSync4 } from "node:fs";
-import { basename as basename2, isAbsolute as isAbsolute2, join as join8, relative as relative2, resolve as resolve4 } from "node:path";
-var TAG2, fail, toAppName, toCamel, toDisplayName, detectFramework, GITIGNORE_ENTRIES, appendGitignore, usePathDependency, runInit;
+import { spawnSync as spawnSync3 } from "node:child_process";
+import { appendFileSync, existsSync as existsSync8, mkdirSync as mkdirSync5, readFileSync as readFileSync9, writeFileSync as writeFileSync4 } from "node:fs";
+import { basename as basename2, isAbsolute as isAbsolute2, join as join9, relative as relative2, resolve as resolve4 } from "node:path";
+var TAG2, CLIENT_PACKAGE, fail, toAppName, toCamel, toDisplayName, detectFramework, GITIGNORE_ENTRIES, appendGitignore, usePathDependency, isRecord3, hasClientDependency, defaultInstallRunner, installClientPackage, runInit;
 var init_init = __esm({
   "src/commands/init.ts"() {
     "use strict";
@@ -1921,7 +2075,9 @@ var init_init = __esm({
     init_manifest();
     init_doctor();
     init_template();
+    init_web();
     TAG2 = "init";
+    CLIENT_PACKAGE = "@aqutter/aqutter";
     fail = (message) => {
       console.error(`[${TAG2}] ${message}`);
       process.exit(1);
@@ -1934,7 +2090,7 @@ var init_init = __esm({
     toCamel = (snake) => snake.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
     toDisplayName = (snake) => snake.split("_").filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
     detectFramework = (root) => {
-      const has = (prefix) => ["ts", "js", "mjs", "mts"].some((ext) => existsSync7(join8(root, `${prefix}.config.${ext}`)));
+      const has = (prefix) => ["ts", "js", "mjs", "mts"].some((ext) => existsSync8(join9(root, `${prefix}.config.${ext}`)));
       if (has("nuxt")) {
         return "nuxt";
       }
@@ -1953,8 +2109,8 @@ var init_init = __esm({
       "!.env/.env.example"
     ];
     appendGitignore = (root, appDir) => {
-      const file = join8(root, ".gitignore");
-      const current = existsSync7(file) ? readFileSync8(file, "utf8") : "";
+      const file = join9(root, ".gitignore");
+      const current = existsSync8(file) ? readFileSync9(file, "utf8") : "";
       const wanted = [
         ...GITIGNORE_ENTRIES,
         `/${appDir}/assets/seed/*`,
@@ -1975,15 +2131,61 @@ ${missing.join("\n")}
     path: ${shellPath}
 `);
     };
+    isRecord3 = (value) => typeof value === "object" && value !== null;
+    hasClientDependency = (packageJsonPath) => {
+      if (!existsSync8(packageJsonPath)) {
+        return false;
+      }
+      try {
+        const parsed = JSON.parse(readFileSync9(packageJsonPath, "utf8"));
+        if (!isRecord3(parsed)) {
+          return false;
+        }
+        const deps = isRecord3(parsed.dependencies) ? parsed.dependencies : void 0;
+        const devDeps = isRecord3(parsed.devDependencies) ? parsed.devDependencies : void 0;
+        return Boolean(deps?.[CLIENT_PACKAGE] || devDeps?.[CLIENT_PACKAGE]);
+      } catch {
+        return false;
+      }
+    };
+    defaultInstallRunner = (pm, args, cwd) => {
+      const result = spawnSync3(pm, [...args], { cwd, stdio: "inherit", shell: IS_WIN });
+      return result.status;
+    };
+    installClientPackage = (options) => {
+      if (options.skipInstall) {
+        console.log(`[${TAG2}] \u4F9D --no-install \u7565\u904E\u5B89\u88DD ${CLIENT_PACKAGE}\u3002`);
+        return "skipped-flag";
+      }
+      const packageJsonPath = join9(options.root, "package.json");
+      if (!existsSync8(packageJsonPath)) {
+        console.log(`[${TAG2}] \u672A\u5075\u6E2C\u5230 package.json\uFF0C\u7565\u904E\u5B89\u88DD ${CLIENT_PACKAGE}\u3002`);
+        return "no-package-json";
+      }
+      if (hasClientDependency(packageJsonPath)) {
+        console.log(`[${TAG2}] package.json \u5DF2\u542B ${CLIENT_PACKAGE}\uFF0C\u7565\u904E\u5B89\u88DD\u3002`);
+        return "already-installed";
+      }
+      const pm = detectPackageManager(options.root);
+      const args = addArgs(pm, options.clientSpec);
+      const runner = options.runner ?? defaultInstallRunner;
+      console.log(`[${TAG2}] \u5B89\u88DD ${CLIENT_PACKAGE}\uFF1A${pm} ${args.join(" ")}`);
+      const status = runner(pm, args, options.root);
+      if (status !== 0) {
+        fail(`${pm} ${args.join(" ")} \u5931\u6557\uFF08exit ${status ?? "signal"}\uFF09\u3002`);
+      }
+      return "installed";
+    };
     runInit = async (cwd, argv) => {
-      const { flags } = parseArgs(argv.filter((arg) => arg !== "--force" && arg !== "--offline" && arg !== "--refresh"));
+      const { flags } = parseArgs(argv.filter((arg) => arg !== "--force" && arg !== "--offline" && arg !== "--refresh" && arg !== "--no-install"));
       const force = argv.includes("--force");
+      const noInstall = argv.includes("--no-install");
       const root = resolve4(cwd);
       let packageName = basename2(root);
-      const packageJson = join8(root, "package.json");
-      if (existsSync7(packageJson)) {
+      const packageJson = join9(root, "package.json");
+      if (existsSync8(packageJson)) {
         try {
-          packageName = JSON.parse(readFileSync8(packageJson, "utf8")).name ?? packageName;
+          packageName = JSON.parse(readFileSync9(packageJson, "utf8")).name ?? packageName;
         } catch {
         }
       }
@@ -2001,9 +2203,11 @@ ${missing.join("\n")}
       }
       const appDirName = flags["app-dir"] ?? DEFAULT_CONFIG.appDir;
       const appDir = resolve4(root, appDirName);
-      const shellRef = flags["shell-ref"] ?? (flags["shell-path"] ? package_default.version : (await loadExpectedProfile(readManifestFlags(argv))).expected.version);
-      const configFile = join8(root, CONFIG_FILE);
-      if (existsSync7(configFile) && !force) {
+      const needProfile = !flags["shell-ref"] && !flags["shell-path"] || !noInstall;
+      const profile = needProfile ? (await loadExpectedProfile(readManifestFlags(argv))).expected : void 0;
+      const shellRef = flags["shell-ref"] ?? (flags["shell-path"] ? package_default.version : profile?.version ?? package_default.version);
+      const configFile = join9(root, CONFIG_FILE);
+      if (existsSync8(configFile) && !force) {
         fail(`${CONFIG_FILE} \u5DF2\u5B58\u5728\u3002\u8981\u91CD\u65B0\u5C55\u958B\u8ACB\u52A0 --force\u3002`);
       }
       const config = {
@@ -2023,22 +2227,27 @@ ${missing.join("\n")}
         shellRef
       };
       const templateRoot = findTemplateRoot();
-      const { written, skipped } = renderTree(join8(templateRoot, "app"), appDir, variables, { overwrite: force });
+      const { written, skipped } = renderTree(join9(templateRoot, "app"), appDir, variables, { overwrite: force });
       console.log(`[${TAG2}] \u5C55\u958B ${relative2(root, appDir) || "."}/\uFF08${written.length} \u500B\u6A94\u6848\uFF0C\u7565\u904E\u5DF2\u5B58\u5728 ${skipped.length} \u500B\uFF09`);
       if (flags["shell-path"]) {
-        const pubspecPath = join8(appDir, "pubspec.yaml");
+        const pubspecPath = join9(appDir, "pubspec.yaml");
         const shellFlag = flags["shell-path"];
         const rel = isAbsolute2(shellFlag) ? shellFlag : relative2(appDir, resolve4(root, shellFlag)).split("\\").join("/");
-        writeFileSync4(pubspecPath, usePathDependency(readFileSync8(pubspecPath, "utf8"), rel));
+        writeFileSync4(pubspecPath, usePathDependency(readFileSync9(pubspecPath, "utf8"), rel));
         console.log(`[${TAG2}] \u6BBC\u4F9D\u8CF4\u6539\u6307\u5411\u672C\u6A5F\u8DEF\u5F91\uFF1A${rel}`);
       }
-      const envDir = join8(root, DEFAULT_CONFIG.envDir);
+      const envDir = join9(root, DEFAULT_CONFIG.envDir);
       mkdirSync5(envDir, { recursive: true });
-      const envResult = renderTree(join8(templateRoot, "env"), envDir, variables);
+      const envResult = renderTree(join9(templateRoot, "env"), envDir, variables);
       if (envResult.written.length > 0) {
         console.log(`[${TAG2}] \u5BEB\u5165 ${DEFAULT_CONFIG.envDir}/.env.example\uFF1B\u8ACB\u8907\u88FD\u70BA ${DEFAULT_CONFIG.envDir}/.env.dev \u4E26\u586B\u503C\u3002`);
       }
       appendGitignore(root, appDirName);
+      installClientPackage({
+        root,
+        clientSpec: profile?.clientSpec ?? "",
+        skipInstall: noInstall
+      });
       console.log(`
 [${TAG2}] \u5B8C\u6210\u3002\u4E0B\u4E00\u6B65\uFF1A`);
       console.log(`  cp ${DEFAULT_CONFIG.envDir}/.env.example ${DEFAULT_CONFIG.envDir}/.env.dev`);
@@ -3046,8 +3255,8 @@ __export(bundle_exports, {
   signBundle: () => signBundle
 });
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync as existsSync8, mkdirSync as mkdirSync6, readFileSync as readFileSync9, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join9, resolve as resolve5 } from "node:path";
+import { existsSync as existsSync9, mkdirSync as mkdirSync6, readFileSync as readFileSync10, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join10, resolve as resolve5 } from "node:path";
 var BUNDLE_SIGNATURE_PREFIX, DEFAULT_KEY_DIR, PRIVATE_KEY_FILE, SIGNING_KEY_ENV, VERSION_ENTRY, bundleSignatureMessage, publicKeyBase64, generateSigningKey, readBundleVersion, signBundle, parseBundleArgs, USAGE, runKeygen, loadPrivateKey, runSign, runBundle;
 var init_bundle = __esm({
   "src/commands/bundle.ts"() {
@@ -3150,8 +3359,8 @@ ${sha256Hex.toLowerCase()}
         throw new ConfigError(USAGE);
       }
       const dir = resolve5(cwd, args.flags.out ?? DEFAULT_KEY_DIR);
-      const keyFile = join9(dir, PRIVATE_KEY_FILE);
-      if (existsSync8(keyFile)) {
+      const keyFile = join10(dir, PRIVATE_KEY_FILE);
+      if (existsSync9(keyFile)) {
         throw new ConfigError(`${keyFile} \u5DF2\u5B58\u5728\uFF0C\u4E0D\u8986\u84CB\u3002\u8981\u7522\u751F\u65B0\u7684\u91D1\u9470\u8ACB\u63DB\u4E00\u500B\u8CC7\u6599\u593E\uFF08--out\uFF09\u6216\u5148\u81EA\u884C\u8655\u7406\u820A\u6A94\u3002`);
       }
       const { privatePem, publicKey } = generateSigningKey();
@@ -3166,10 +3375,10 @@ ${sha256Hex.toLowerCase()}
     loadPrivateKey = (cwd, keyFlag) => {
       if (keyFlag !== void 0) {
         const file = resolve5(cwd, keyFlag);
-        if (!existsSync8(file)) {
+        if (!existsSync9(file)) {
           throw new ConfigError(`\u627E\u4E0D\u5230\u79C1\u9470\u6A94\uFF1A${file}`);
         }
-        return readFileSync9(file, "utf8");
+        return readFileSync10(file, "utf8");
       }
       const fromEnv = process.env[SIGNING_KEY_ENV];
       if (fromEnv !== void 0 && fromEnv.trim() !== "") {
@@ -3182,10 +3391,10 @@ ${sha256Hex.toLowerCase()}
         throw new ConfigError(USAGE);
       }
       const zipFile = resolve5(cwd, args.positional[0]);
-      if (!existsSync8(zipFile)) {
+      if (!existsSync9(zipFile)) {
         throw new ConfigError(`\u627E\u4E0D\u5230\u7DB2\u9801\u5305\uFF1A${zipFile}`);
       }
-      const result = signBundle(new Uint8Array(readFileSync9(zipFile)), loadPrivateKey(cwd, args.flags.key));
+      const result = signBundle(new Uint8Array(readFileSync10(zipFile)), loadPrivateKey(cwd, args.flags.key));
       const fields = { version: result.version, sha256: result.sha256, signature: result.signature, size: result.size };
       if (args.printJson) {
         console.log(JSON.stringify(fields));
@@ -3209,157 +3418,6 @@ ${sha256Hex.toLowerCase()}
   }
 });
 
-// src/web.ts
-import { existsSync as existsSync9, readFileSync as readFileSync10 } from "node:fs";
-import { join as join10 } from "node:path";
-var parseEnvFile, detectPackageManager, EXEC_PREFIX, execPrefixOf, execPrefix, installCommandOf, addArgs, withExec, envFromFile, shellInvocation, fill, nuxtAdapter, viteAdapter, nextAdapter, commandDev, commandGenerate, createWebAdapter;
-var init_web = __esm({
-  "src/web.ts"() {
-    "use strict";
-    init_config();
-    init_shared();
-    parseEnvFile = (path) => {
-      const result = {};
-      for (const rawLine of readFileSync10(path, "utf8").split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (line === "" || line.startsWith("#")) {
-          continue;
-        }
-        const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
-        if (!match) {
-          continue;
-        }
-        let value = match[2];
-        const quote = value[0];
-        if ((quote === '"' || quote === "'") && value.endsWith(quote) && value.length >= 2) {
-          value = value.slice(1, -1);
-        } else {
-          value = value.replace(/\s+#.*$/, "");
-        }
-        result[match[1]] = value;
-      }
-      return result;
-    };
-    detectPackageManager = (root) => {
-      if (existsSync9(join10(root, "pnpm-lock.yaml"))) {
-        return "pnpm";
-      }
-      if (existsSync9(join10(root, "yarn.lock"))) {
-        return "yarn";
-      }
-      if (existsSync9(join10(root, "bun.lock")) || existsSync9(join10(root, "bun.lockb"))) {
-        return "bun";
-      }
-      return "npm";
-    };
-    EXEC_PREFIX = {
-      pnpm: { command: "pnpm", args: ["exec"] },
-      yarn: { command: "yarn", args: [] },
-      bun: { command: "bunx", args: [] },
-      npm: { command: "npx", args: ["--no-install"] }
-    };
-    execPrefixOf = (manager) => EXEC_PREFIX[manager];
-    execPrefix = (project) => execPrefixOf(detectPackageManager(project.root));
-    installCommandOf = (manager) => `${manager} install`;
-    addArgs = (manager, source) => manager === "npm" ? ["install", source] : ["add", source];
-    withExec = (project, bin, args, env) => {
-      const prefix = execPrefix(project);
-      return { command: prefix.command, args: [...prefix.args, bin, ...args], env };
-    };
-    envFromFile = (project, envFile) => parseEnvFile(join10(project.root, envFile));
-    shellInvocation = (command) => {
-      return IS_WIN ? { command: "cmd", args: ["/c", command] } : { command: "sh", args: ["-c", command] };
-    };
-    fill = (template, values) => {
-      return template.replace(/\{(envFile|port|host)\}/g, (_, key) => values[key] ?? "");
-    };
-    nuxtAdapter = (project, web) => ({
-      outputDir: web.outputDir ?? ".output/public",
-      cleanDirs: web.cleanDirs ?? [".nuxt", ".output"],
-      // nuxi 需以等號綁值（`--dotenv=<file>`），否則值會被當成 rootDir 位置參數；
-      // `--host` 的值是選填的、會吃掉緊接其後的參數，故必須放在最後。
-      dev: ({ envFile, port, devHost }) => withExec(project, "nuxt", ["dev", `--dotenv=${envFile}`, `--port=${port}`, "--host"], {
-        ...devHost ? { DEV_HOST: devHost } : {},
-        // 設定檔讀不到 CLI 參數，故以 env 交棒——CSP 的 connect-src 與 HMR 的 websocket 埠都要跟著動
-        DEV_PORT: String(port)
-      }),
-      generate: ({ envFile }) => [
-        // 清掉 .nuxt 後 `nuxt generate` 不會自行補回 .nuxt/tsconfig.json，需先 prepare
-        { label: "nuxt prepare", ...withExec(project, "nuxt", ["prepare"]) },
-        { label: "nuxt generate", ...withExec(project, "nuxt", ["generate", `--dotenv=${envFile}`]) }
-      ]
-    });
-    viteAdapter = (project, web) => ({
-      outputDir: web.outputDir ?? "dist",
-      cleanDirs: web.cleanDirs ?? ["dist"],
-      dev: ({ envFile, port, devHost }) => withExec(project, "vite", ["--port", String(port), "--strictPort", "--host"], {
-        ...envFromFile(project, envFile),
-        ...devHost ? { DEV_HOST: devHost } : {},
-        DEV_PORT: String(port)
-      }),
-      generate: ({ envFile }) => [
-        { label: "vite build", ...withExec(project, "vite", ["build"], envFromFile(project, envFile)) }
-      ]
-    });
-    nextAdapter = (project, web) => ({
-      outputDir: web.outputDir ?? "out",
-      cleanDirs: web.cleanDirs ?? [".next", "out"],
-      dev: ({ envFile, port, devHost }) => withExec(project, "next", ["dev", "-p", String(port), "-H", "0.0.0.0"], {
-        ...envFromFile(project, envFile),
-        ...devHost ? { DEV_HOST: devHost } : {},
-        DEV_PORT: String(port)
-      }),
-      // 需在 next.config 設 `output: 'export'`，build 才會產出 out/
-      generate: ({ envFile }) => [
-        { label: "next build", ...withExec(project, "next", ["build"], envFromFile(project, envFile)) }
-      ]
-    });
-    commandDev = (project, command) => ({ envFile, port, devHost }) => ({
-      ...shellInvocation(fill(command, { envFile, port: String(port), host: devHost ?? "" })),
-      env: {
-        ...envFromFile(project, envFile),
-        ...devHost ? { DEV_HOST: devHost } : {},
-        DEV_PORT: String(port)
-      }
-    });
-    commandGenerate = (project, prepare, build) => ({ envFile }) => {
-      const env = envFromFile(project, envFile);
-      const values = { envFile, port: "", host: "" };
-      const steps = [];
-      if (prepare) {
-        steps.push({ label: "prepare", ...shellInvocation(fill(prepare, values)), env });
-      }
-      steps.push({ label: "build", ...shellInvocation(fill(build, values)), env });
-      return steps;
-    };
-    createWebAdapter = (project, web = project.config.web) => {
-      validateWebFramework(web, "web");
-      const devCommand = web.devCommand ?? web.custom?.dev;
-      const buildCommand = web.buildCommand ?? web.custom?.generate;
-      const prepareCommand = web.prepareCommand ?? web.custom?.prepare;
-      const base = (() => {
-        switch (web.framework) {
-          case "nuxt":
-            return nuxtAdapter(project, web);
-          case "vite":
-            return viteAdapter(project, web);
-          case "next":
-            return nextAdapter(project, web);
-          case "custom":
-            return { outputDir: web.outputDir, cleanDirs: web.cleanDirs ?? [], dev: commandDev(project, devCommand), generate: commandGenerate(project, prepareCommand, buildCommand) };
-        }
-      })();
-      return {
-        // 沒有框架預設可用時（custom，或明寫指令卻沒寫 framework），產物目錄已由 validateWebFramework 要求必填
-        outputDir: web.outputDir ?? base.outputDir,
-        cleanDirs: web.cleanDirs ?? base.cleanDirs,
-        dev: devCommand ? commandDev(project, devCommand) : base.dev,
-        generate: buildCommand ? commandGenerate(project, prepareCommand, buildCommand) : base.generate
-      };
-    };
-  }
-});
-
 // src/commands/plugin.ts
 var plugin_exports = {};
 __export(plugin_exports, {
@@ -3368,7 +3426,7 @@ __export(plugin_exports, {
   toClassName: () => toClassName,
   toSnake: () => toSnake
 });
-import { spawnSync as spawnSync3 } from "node:child_process";
+import { spawnSync as spawnSync4 } from "node:child_process";
 import { existsSync as existsSync10, readFileSync as readFileSync11, rmSync, writeFileSync as writeFileSync6 } from "node:fs";
 import { isAbsolute as isAbsolute3, join as join11, relative as relative3, resolve as resolve6 } from "node:path";
 var TAG3, fail2, capitalize, toClassName, toSnake, runPm, readDependencySpecs, pickInstalledName, clientRefOf, create, ensureRequires, add, reportNativeGaps, reportCreated, findDependents, remove, runPlugin;
@@ -3394,7 +3452,7 @@ var init_plugin = __esm({
     toSnake = (id) => id.replace(/-/g, "_");
     runPm = (pm, args, cwd) => {
       console.log(`[${TAG3}] ${pm} ${args.join(" ")}`);
-      const result = spawnSync3(pm, args, { cwd, stdio: "inherit", shell: IS_WIN });
+      const result = spawnSync4(pm, args, { cwd, stdio: "inherit", shell: IS_WIN });
       if (result.status !== 0) {
         fail2(`${pm} ${args.join(" ")} \u5931\u6557\uFF08exit ${result.status ?? "signal"}\uFF09\u3002`);
       }
@@ -3823,7 +3881,7 @@ var dev_exports = {};
 __export(dev_exports, {
   runDev: () => runDev
 });
-import { spawn, spawnSync as spawnSync4 } from "node:child_process";
+import { spawn, spawnSync as spawnSync5 } from "node:child_process";
 import { existsSync as existsSync13 } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join as join14 } from "node:path";
@@ -3880,7 +3938,7 @@ var init_dev = __esm({
       const appDir = project.appDir;
       const config = project.config;
       const listDevices = () => {
-        const result = spawnSync4("flutter", ["devices", "--machine"], {
+        const result = spawnSync5("flutter", ["devices", "--machine"], {
           cwd: appDir,
           encoding: "utf8",
           shell: IS_WIN
@@ -3892,7 +3950,7 @@ var init_dev = __esm({
         }
       };
       const listEmulators = () => {
-        const output = spawnSync4("flutter", ["emulators"], {
+        const output = spawnSync5("flutter", ["emulators"], {
           cwd: appDir,
           encoding: "utf8",
           shell: IS_WIN
@@ -3906,7 +3964,7 @@ var init_dev = __esm({
         const adb2 = findAdb();
         const names = [];
         for (const device of listDevices().filter(isAndroid)) {
-          const output = spawnSync4(adb2, ["-s", device.id, "emu", "avd", "name"], { encoding: "utf8" }).stdout ?? "";
+          const output = spawnSync5(adb2, ["-s", device.id, "emu", "avd", "name"], { encoding: "utf8" }).stdout ?? "";
           const name = output.split("\n")[0]?.trim();
           if (name) {
             names.push(name);
@@ -3926,7 +3984,7 @@ var init_dev = __esm({
         }));
       };
       const bootableIosSimulators = () => {
-        const output = spawnSync4("xcrun", ["simctl", "list", "devices", "available", "--json"], { encoding: "utf8" }).stdout ?? "";
+        const output = spawnSync5("xcrun", ["simctl", "list", "devices", "available", "--json"], { encoding: "utf8" }).stdout ?? "";
         let data;
         try {
           data = JSON.parse(output);
@@ -4058,8 +4116,8 @@ var init_dev = __esm({
         }
         if (boot.type === "sim") {
           console.log(`[${TAG4}] \u958B\u6A5F iOS \u6A21\u64EC\u5668\u2026`);
-          spawnSync4("xcrun", ["simctl", "boot", boot.udid], { stdio: "inherit" });
-          spawnSync4("open", ["-a", "Simulator"], { stdio: "ignore" });
+          spawnSync5("xcrun", ["simctl", "boot", boot.udid], { stdio: "inherit" });
+          spawnSync5("open", ["-a", "Simulator"], { stdio: "ignore" });
           const device2 = await waitForDevice((d) => d.id === boot.udid);
           if (!device2) {
             return fail3("iOS \u6A21\u64EC\u5668\u555F\u52D5\u903E\u6642\u3002");
@@ -4067,7 +4125,7 @@ var init_dev = __esm({
           return device2.id;
         }
         console.log(`[${TAG4}] \u555F\u52D5 Android \u6A21\u64EC\u5668 ${boot.id}\u2026`);
-        spawnSync4("flutter", ["emulators", "--launch", boot.id], {
+        spawnSync5("flutter", ["emulators", "--launch", boot.id], {
           cwd: appDir,
           stdio: "inherit",
           shell: IS_WIN
@@ -4128,7 +4186,7 @@ var init_dev = __esm({
       const setupConnectivity = ({ deviceId, kind, port: port2 }) => {
         if (kind === "android") {
           const adb2 = findAdb();
-          spawnSync4(adb2, ["-s", deviceId, "reverse", `tcp:${port2}`, `tcp:${port2}`], { stdio: "inherit" });
+          spawnSync5(adb2, ["-s", deviceId, "reverse", `tcp:${port2}`, `tcp:${port2}`], { stdio: "inherit" });
           return {
             devUrl: `http://localhost:${port2}`,
             devHost: null,
@@ -4199,7 +4257,7 @@ var init_dev = __esm({
         if (!child.pid) {
           return;
         }
-        spawnSync4("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+        spawnSync5("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
       };
       const shutdown = (code) => {
         if (shuttingDown) {
@@ -4207,7 +4265,7 @@ var init_dev = __esm({
         }
         shuttingDown = true;
         if (adb) {
-          spawnSync4(adb, ["-s", resolved.deviceId, "reverse", "--remove", `tcp:${port}`], { stdio: "ignore" });
+          spawnSync5(adb, ["-s", resolved.deviceId, "reverse", "--remove", `tcp:${port}`], { stdio: "ignore" });
         }
         for (const child of children) {
           try {
@@ -4340,7 +4398,7 @@ var seed_exports = {};
 __export(seed_exports, {
   runSeed: () => runSeed
 });
-import { spawnSync as spawnSync5 } from "node:child_process";
+import { spawnSync as spawnSync6 } from "node:child_process";
 import { copyFileSync as copyFileSync2, mkdirSync as mkdirSync7, readFileSync as readFileSync14, rmSync as rmSync2 } from "node:fs";
 import { join as join16, relative as relative5 } from "node:path";
 var TAG5, WEB_ARTIFACT_NAME, fail4, runSeed;
@@ -4383,7 +4441,7 @@ var init_seed = __esm({
       }
       for (const stepSpec of web.generate({ envFile })) {
         console.log(`[${TAG5}] ${stepSpec.label}: ${stepSpec.command} ${stepSpec.args.join(" ")}`);
-        const result = spawnSync5(stepSpec.command, stepSpec.args, {
+        const result = spawnSync6(stepSpec.command, stepSpec.args, {
           cwd: project.root,
           stdio: "inherit",
           shell: IS_WIN,
@@ -5040,7 +5098,7 @@ __export(upgrade_exports, {
   planUpgrade: () => planUpgrade,
   runUpgrade: () => runUpgrade
 });
-import { spawnSync as spawnSync6 } from "node:child_process";
+import { spawnSync as spawnSync7 } from "node:child_process";
 import { existsSync as existsSync16, readFileSync as readFileSync17, writeFileSync as writeFileSync10 } from "node:fs";
 import { join as join19 } from "node:path";
 var TAG8, fail7, planUpgrade, runUpgrade;
@@ -5150,7 +5208,7 @@ var init_upgrade = __esm({
       if (!dryRun && !skipPub && plan.needsPubUpgrade) {
         console.log(`
 [${TAG8}] flutter pub upgrade ${LOCKED_PACKAGES.join(" ")}\uFF08\u8B93 pubspec.lock \u8DDF\u4E0A\uFF09`);
-        const result = spawnSync6("flutter", ["pub", "upgrade", ...LOCKED_PACKAGES], {
+        const result = spawnSync7("flutter", ["pub", "upgrade", ...LOCKED_PACKAGES], {
           cwd: project.appDir,
           stdio: "inherit",
           shell: IS_WIN
@@ -5842,7 +5900,7 @@ __export(genJks_exports, {
   parseValidityYears: () => parseValidityYears,
   runGenJks: () => runGenJks
 });
-import { spawnSync as spawnSync7 } from "node:child_process";
+import { spawnSync as spawnSync8 } from "node:child_process";
 import { existsSync as existsSync19, unlinkSync, writeFileSync as writeFileSync13 } from "node:fs";
 import { join as join22, relative as relative8 } from "node:path";
 var TAG11, fail10, STORE_FILE_PREFIX_FROM_APP_MODULE, JKS_EXTENSION, DEFAULT_JKS_NAME, DEFAULT_ALIAS, DEFAULT_VALIDITY_YEARS, DEFAULT_LOCALITY, DEFAULT_COUNTRY, DAYS_PER_YEAR, MIN_PASSWORD_LENGTH, PASSWORD_ENV_KEY, KEY_ALGORITHM, KEY_SIZE, STORE_TYPE, KEYTOOL_BIN, keytoolCandidates, locateKeytool, isValidPassword, parseValidityYears, normalizeJksName, escapeDnValue, buildDistinguishedName, buildKeyProperties, buildKeytoolArgs, runGenJks;
@@ -5878,7 +5936,7 @@ var init_genJks = __esm({
     };
     locateKeytool = () => {
       return keytoolCandidates(process.env.JAVA_HOME).find((candidate) => {
-        const probe = spawnSync7(candidate, ["-help"], { stdio: "ignore" });
+        const probe = spawnSync8(candidate, ["-help"], { stdio: "ignore" });
         return probe.error === void 0;
       }) ?? null;
     };
@@ -5997,7 +6055,7 @@ var init_genJks = __esm({
         unlinkSync(filePath);
       };
       const runKeytool = (keytool2, options) => {
-        const result = spawnSync7(keytool2, buildKeytoolArgs(options), {
+        const result = spawnSync8(keytool2, buildKeytoolArgs(options), {
           stdio: "inherit",
           env: {
             ...process.env,
@@ -6051,7 +6109,7 @@ var HELP = `aqutter ${package_default.version}
 \u7528\u6CD5\uFF1Aaqutter <\u6307\u4EE4> [\u53C3\u6578]
 
 \u6307\u4EE4\uFF1A
-  init                 \u5728\u65E2\u6709\u7DB2\u9801\u5C08\u6848\u52A0\u5165 Aqutter\uFF08\u7522\u751F aqutter.config.json \u8207 Flutter App \u76EE\u9304\uFF09
+  init                 \u5728\u65E2\u6709\u7DB2\u9801\u5C08\u6848\u52A0\u5165 Aqutter\uFF08\u7522\u751F aqutter.config.json\u3001Flutter App \u76EE\u9304\u4E26\u5B89\u88DD @aqutter/aqutter\uFF1B--no-install \u53EF\u7565\u904E\u5B89\u88DD\uFF09
   dev [target]         \u540C\u8DD1\u7DB2\u9801 dev server \u8207 flutter run\uFF08target: macos|windows|linux|ios|ios-device|android|<device id>\uFF09
   seed                 \u7522\u751F\u975C\u614B\u7DB2\u9801\u4E26\u6253\u5305\u7A2E\u5B50\u7DB2\u9801\u5305\uFF08\u540C\u6642\u4EA4\u4ED8 web_<env>_<\u7248\u672C>.zip\uFF09
   build <platform>     \u6253\u5305 App\uFF08apk|aab|ios|ipa|macos|windows|linux\uFF09\uFF0C\u542B\u7A2E\u5B50\u3001\u7C3D\u7AE0\u3001\u4EA4\u4ED8
