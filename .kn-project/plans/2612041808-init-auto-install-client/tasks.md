@@ -5,5 +5,5 @@
 - [x] 更新 `src/main.ts` 的 `HELP` 說明文字
 
 ## Phase 2 — 測試與打包驗證
-- [ ] 新增 `test/init.test.ts` 覆蓋自動安裝、略過已安裝、無 `package.json`、`--no-install` 等情境
-- [ ] 執行 `pnpm typecheck && pnpm test && pnpm build` 並確認 `dist/aqutter.mjs` 同步更新
+- [x] 新增 `test/init.test.ts` 覆蓋自動安裝、略過已安裝、無 `package.json`、`--no-install` 等情境
+- [x] 執行 `pnpm typecheck && pnpm test && pnpm build` 並確認 `dist/aqutter.mjs` 同步更新
