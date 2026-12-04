@@ -26,12 +26,12 @@ https://raw.githubusercontent.com/Aqutter/aqutter/main/manifest/releases.json
 ## 使用的指令
 | 指令 | 取用的內容 |
 |---|---|
-| init | 新專案的殼 ref（明給殼 ref 或本機殼路徑時不讀） |
+| init | 新專案的殼 ref 與前端 client 安裝字串（同時指定殼 ref／本機殼路徑且略過安裝時不讀） |
 | plugin create | 殼 ref 與 client 的 ref |
 | doctor | Flutter 基準、sdk 約束、殼與 aqutter_core 的 commit、client 安裝字串、最低 CLI 版本 |
 | upgrade | 同上，並可用 --to 指定框架版本，預設取 stable 頻道 |
 
-來源：1. [init.ts](../../../src/commands/init.ts#L110-L120)　2. [plugin.ts](../../../src/commands/plugin.ts)　3. [doctor.ts](../../../src/commands/doctor.ts#L51-L66)　4. [upgrade.ts](../../../src/commands/upgrade.ts)
+來源：1. [init.ts](../../../src/commands/init.ts#L193-L196)　2. [plugin.ts](../../../src/commands/plugin.ts)　3. [doctor.ts](../../../src/commands/doctor.ts#L51-L66)　4. [upgrade.ts](../../../src/commands/upgrade.ts)
 
 ## 規則
 | 規則 | 說明 |

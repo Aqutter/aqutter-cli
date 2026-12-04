@@ -46,7 +46,7 @@ npx aqutter --version
 npx aqutter init
 ```
 
-之後的步驟見 Aqutter 文件的「快速開始」。網頁端的 `@aqutter/aqutter`（client）在 [`Aqutter/aqutter-js`](https://github.com/Aqutter/aqutter-js)，安裝方式見該處說明。
+之後的步驟見 Aqutter 文件的「快速開始」。若專案根目錄有 `package.json` 且尚未安裝 [`@aqutter/aqutter`](https://github.com/Aqutter/aqutter-js)，`aqutter init` 會自動依 release manifest 安裝它（可用 `--no-install` 略過）。
 
 ## 開發本 repo
 

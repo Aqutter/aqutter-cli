@@ -1,5 +1,5 @@
 window.WIKI_MANIFEST={
-"title":"Aqutter",
+"title":"aqutter-cli",
 "repoUrl":"https://github.com/Aqutter/aqutter-cli",
 "repoBranch":"main",
 "appflow":null,
