@@ -6,7 +6,7 @@ const HELP = `aqutter ${pkg.version}
 用法：aqutter <指令> [參數]
 
 指令：
-  init                 在既有網頁專案加入 Aqutter（產生 aqutter.config.json 與 Flutter App 目錄）
+  init                 在既有網頁專案加入 Aqutter（產生 aqutter.config.json、Flutter App 目錄並安裝 @aqutter/aqutter；--no-install 可略過安裝）
   dev [target]         同跑網頁 dev server 與 flutter run（target: macos|windows|linux|ios|ios-device|android|<device id>）
   seed                 產生靜態網頁並打包種子網頁包（同時交付 web_<env>_<版本>.zip）
   build <platform>     打包 App（apk|aab|ios|ipa|macos|windows|linux），含種子、簽章、交付

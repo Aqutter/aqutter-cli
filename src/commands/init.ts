@@ -2,26 +2,49 @@
 //   1. 寫 aqutter.config.json
 //   2. 由範本展開 Flutter App 目錄（預設 aqutter/）
 //   3. 補 env 範例與 .gitignore 條目
-// 重跑安全：已存在的檔案一律不覆寫（除非 --force）。
+//   4. 專案含 package.json 且尚未安裝 @aqutter/aqutter 時，自動安裝 manifest 的 client.spec（--no-install 可略過）
+// 重跑安全：已存在的檔案一律不覆寫（除非 --force），已安裝的 @aqutter/aqutter 不重複安裝。
 //
 // 用法：aqutter init [--name=<snake_case>] [--org=<com.example>] [--display-name=<名稱>]
-//                    [--framework=nuxt|vite|next|custom] [--app-dir=<dir>] [--shell-path=<殼目錄>] [--shell-ref=<ref>] [--offline] [--force]
+//                    [--framework=nuxt|vite|next|custom] [--app-dir=<dir>] [--shell-path=<殼目錄>] [--shell-ref=<ref>] [--no-install] [--offline] [--force]
 //   殼 ref 預設取 release manifest 的 channels.stable（--shell-ref 或 --shell-path 時不查 manifest）；
 //   --offline 讓 manifest 只用本機快取，再退回內建快照；--refresh 略過快取有效期強制連網（兩者互斥）。
 
+import { spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 
 import pkg from '../../package.json'
 import { CONFIG_FILE, DEFAULT_CONFIG, FRAMEWORKS } from '../config.ts'
 import type { AqutterConfig, Framework } from '../config.ts'
-import { parseArgs } from '../shared.ts'
+import { IS_WIN, parseArgs } from '../shared.ts'
 import { readManifestFlags } from '../manifest.ts'
 import { loadExpectedProfile } from './doctor.ts'
 import { findTemplateRoot, renderTree } from '../template.ts'
 import type { TemplateVariables } from '../template.ts'
+import { addArgs, detectPackageManager } from '../web.ts'
+import type { PackageManager } from '../web.ts'
 
 const TAG = 'init'
+const CLIENT_PACKAGE = '@aqutter/aqutter'
+
+/** 執行套件管理器安裝指令的回呼；回傳子行程退出碼（null 表示被訊號中斷）。 */
+export type PackageInstallRunner = (pm: PackageManager, args: readonly string[], cwd: string) => number | null
+
+/** 自動安裝前端 client 套件的執行結果。 */
+export type ClientInstallOutcome = 'installed' | 'already-installed' | 'no-package-json' | 'skipped-flag'
+
+/** 自動安裝前端 client 套件的參數。 */
+export interface InstallClientOptions {
+  /** 網頁專案根目錄。 */
+  readonly root: string
+  /** 要安裝的 client 套件規格（如 `github:Aqutter/aqutter-js#<sha>`）。 */
+  readonly clientSpec: string
+  /** 是否依 `--no-install` 旗標略過安裝。 */
+  readonly skipInstall: boolean
+  /** 測試用注入點；省略時以 `spawnSync` 呼叫系統套件管理器。 */
+  readonly runner?: PackageInstallRunner
+}
 
 const fail = (message: string): never => {
   console.error(`[${TAG}] ${message}`)
@@ -83,9 +106,63 @@ export const usePathDependency = (pubspec: string, shellPath: string): string =>
   return pubspec.replace(/ {2}aqutter:\n {4}git:\n(?: {6}.*\n)+/, `  aqutter:\n    path: ${shellPath}\n`)
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null
+
+/** 檢查 package.json 的 dependencies 或 devDependencies 是否已含 `@aqutter/aqutter`。 */
+export const hasClientDependency = (packageJsonPath: string): boolean => {
+  if (!existsSync(packageJsonPath)) {
+    return false
+  }
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(packageJsonPath, 'utf8'))
+    if (!isRecord(parsed)) {
+      return false
+    }
+    const deps = isRecord(parsed.dependencies) ? parsed.dependencies : undefined
+    const devDeps = isRecord(parsed.devDependencies) ? parsed.devDependencies : undefined
+    return Boolean(deps?.[CLIENT_PACKAGE] || devDeps?.[CLIENT_PACKAGE])
+  }
+  catch {
+    return false
+  }
+}
+
+const defaultInstallRunner: PackageInstallRunner = (pm, args, cwd) => {
+  const result = spawnSync(pm, [...args], { cwd, stdio: 'inherit', shell: IS_WIN })
+  return result.status
+}
+
+/** 專案有 package.json 且尚未安裝 `@aqutter/aqutter` 時，自動以偵測到的套件管理器安裝。 */
+export const installClientPackage = (options: InstallClientOptions): ClientInstallOutcome => {
+  if (options.skipInstall) {
+    console.log(`[${TAG}] 依 --no-install 略過安裝 ${CLIENT_PACKAGE}。`)
+    return 'skipped-flag'
+  }
+  const packageJsonPath = join(options.root, 'package.json')
+  if (!existsSync(packageJsonPath)) {
+    console.log(`[${TAG}] 未偵測到 package.json，略過安裝 ${CLIENT_PACKAGE}。`)
+    return 'no-package-json'
+  }
+  if (hasClientDependency(packageJsonPath)) {
+    console.log(`[${TAG}] package.json 已含 ${CLIENT_PACKAGE}，略過安裝。`)
+    return 'already-installed'
+  }
+  const pm = detectPackageManager(options.root)
+  const args = addArgs(pm, options.clientSpec)
+  const runner = options.runner ?? defaultInstallRunner
+  console.log(`[${TAG}] 安裝 ${CLIENT_PACKAGE}：${pm} ${args.join(' ')}`)
+  const status = runner(pm, args, options.root)
+  if (status !== 0) {
+    fail(`${pm} ${args.join(' ')} 失敗（exit ${status ?? 'signal'}）。`)
+  }
+  return 'installed'
+}
+
 export const runInit = async (cwd: string, argv: string[]): Promise<void> => {
-  const { flags } = parseArgs(argv.filter(arg => arg !== '--force' && arg !== '--offline' && arg !== '--refresh'))
+  const { flags } = parseArgs(argv.filter(arg => arg !== '--force' && arg !== '--offline' && arg !== '--refresh' && arg !== '--no-install'))
   const force = argv.includes('--force')
+  const noInstall = argv.includes('--no-install')
   const root = resolve(cwd)
 
   let packageName = basename(root)
@@ -113,9 +190,10 @@ export const runInit = async (cwd: string, argv: string[]): Promise<void> => {
   }
   const appDirName = flags['app-dir'] ?? DEFAULT_CONFIG.appDir
   const appDir = resolve(root, appDirName)
-  // 殼 ref：明給 --shell-ref 就照用；--shell-path 會把殼依賴改成本機路徑，ref 只是佔位；其餘取 manifest 的 stable release 的版本 tag（開發階段 tag 隨 main 移動，App 與 plugin 的殼 ref 必須同字串）
-  const shellRef = flags['shell-ref']
-    ?? (flags['shell-path'] ? pkg.version : (await loadExpectedProfile(readManifestFlags(argv))).expected.version)
+  // 殼 ref 與前端 client 規格皆取自 manifest 的 stable release；僅在兩者都不需查 manifest 時略過
+  const needProfile = (!flags['shell-ref'] && !flags['shell-path']) || !noInstall
+  const profile = needProfile ? (await loadExpectedProfile(readManifestFlags(argv))).expected : undefined
+  const shellRef = flags['shell-ref'] ?? (flags['shell-path'] ? pkg.version : (profile?.version ?? pkg.version))
 
   const configFile = join(root, CONFIG_FILE)
   if (existsSync(configFile) && !force) {
@@ -157,6 +235,11 @@ export const runInit = async (cwd: string, argv: string[]): Promise<void> => {
     console.log(`[${TAG}] 寫入 ${DEFAULT_CONFIG.envDir}/.env.example；請複製為 ${DEFAULT_CONFIG.envDir}/.env.dev 並填值。`)
   }
   appendGitignore(root, appDirName)
+  installClientPackage({
+    root,
+    clientSpec: profile?.clientSpec ?? '',
+    skipInstall: noInstall,
+  })
 
   console.log(`\n[${TAG}] 完成。下一步：`)
   console.log(`  cp ${DEFAULT_CONFIG.envDir}/.env.example ${DEFAULT_CONFIG.envDir}/.env.dev`)
